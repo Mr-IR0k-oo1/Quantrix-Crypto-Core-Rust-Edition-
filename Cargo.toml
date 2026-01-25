@@ -45,17 +45,17 @@ bytes = "1.5"
 criterion = "0.5"
 proptest = "1.0"
 
-[[bench]]
-name = "kem_bench"
-harness = false
-
-[[bench]]
-name = "ratchet_bench"
-harness = false
-
-[[bench]]
-name = "aead_bench"
-harness = false
+# [[bench]]
+# name = "kem_bench"
+# harness = false
+# 
+# [[bench]]
+# name = "ratchet_bench"
+# harness = false
+# 
+# [[bench]]
+# name = "aead_bench"
+# harness = false
 
 [lib]
 name = "crypto_core"
