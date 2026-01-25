@@ -1,0 +1,91 @@
+[package]
+name = "crypto-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Quantrix Cryptography"]
+description = "Post-Quantum End-to-End Encryption with Double Ratchet Protocol"
+license = "MIT"
+repository = "https://github.com/quantrix/crypto-core"
+
+[dependencies]
+# Post-Quantum Cryptography
+liboqs = { version = "0.8", features = ["ml-kem", "dilithium"] }
+liboqs-sys = "0.8"
+
+# Symmetric Encryption
+aes-gcm = "0.10"
+
+# Key Derivation
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+
+# Random
+rand = "0.8"
+getrandom = { version = "0.2", features = ["std"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+
+# Error Handling
+thiserror = "1.0"
+
+# Memory Management
+zeroize = { version = "1.6", features = ["derive"] }
+
+# Utilities
+hex = "0.4"
+base64 = "0.21"
+bytes = "1.5"
+
+# Testing
+[dev-dependencies]
+criterion = "0.5"
+proptest = "1.0"
+
+[[bench]]
+name = "kem_bench"
+harness = false
+
+[[bench]]
+name = "ratchet_bench"
+harness = false
+
+[[bench]]
+name = "aead_bench"
+harness = false
+
+[lib]
+name = "crypto_core"
+path = "src/lib.rs"
+
+[[test]]
+name = "handshake_tests"
+path = "tests/handshake_tests.rs"
+
+[[test]]
+name = "ratchet_tests"
+path = "tests/ratchet_tests.rs"
+
+[[test]]
+name = "replay_tests"
+path = "tests/replay_tests.rs"
+
+[[test]]
+name = "compromise_tests"
+path = "tests/compromise_tests.rs"
+
+[[test]]
+name = "pqc_vectors"
+path = "tests/pqc_vectors.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = true
