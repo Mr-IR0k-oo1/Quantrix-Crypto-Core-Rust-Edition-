@@ -4,6 +4,10 @@
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-blue.svg)](https://www.rust-lang.org/)
 [![Performance](https://img.shields.io/badge/performance-extreme-orange.svg)](https://github.com/quantrix/crypto-core)
 [![Security](https://img.shields.io/badge/security-post--quantum-green.svg)](https://github.com/quantrix/crypto-core)
+[![Status](https://img.shields.io/badge/status-active--development-yellow.svg)](https://github.com/quantrix/crypto-core)
+
+> [!WARNING]
+> **Active Development**: This project is currently in a pre-alpha state. API interfaces are subject to breaking changes, and the code has not yet undergone a formal security audit. **Use in production environments is not recommended at this time.**
 
 **Quantrix Crypto Core** is a high-performance, military-grade cryptographic library designed for the next generation of secure communication. This "Rust Edition" represents the cutting-edge evolution of our cryptographic primitives, moving from legacy Python implementations to a low-level, memory-safe, and highly optimized engine.
 
