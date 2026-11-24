@@ -12,5 +12,5 @@ pub mod ratchet;
 pub mod skipped_keys;
 
 pub use chain::{ChainKey, MessageKey};
-pub use ratchet::{init_chain_key, Ratchet, RatchetState, RootKey};
-pub use skipped_keys::SkippedKeysCache;
+pub use ratchet::{Ratchet, RatchetState, RootKey};
+pub use skipped_keys::{EpochId, SkippedKeysCache};

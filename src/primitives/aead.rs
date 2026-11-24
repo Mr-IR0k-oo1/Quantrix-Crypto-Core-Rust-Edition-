@@ -203,13 +203,11 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // Key and nonce sizes are enforced by the `&[u8; 32]` / `&[u8; 12]` parameter types.
     #[test]
-    fn test_invalid_key_size() {
-        let short_key = [1u8; 16];
+    fn test_wrong_key_fails() {
         let nonce: [u8; 12] = [2u8; 12];
-        let plaintext = b"Test";
-
-        let result = encrypt(plaintext, &short_key, &nonce, None);
-        assert!(result.is_err());
+        let ciphertext = encrypt(b"Test", &[1u8; 32], &nonce, None).unwrap();
+        assert!(decrypt(&ciphertext, &[9u8; 32], &nonce, None).is_err());
     }
 }

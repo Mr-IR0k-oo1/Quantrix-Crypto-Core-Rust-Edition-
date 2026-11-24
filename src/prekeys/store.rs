@@ -7,15 +7,16 @@
 
 use super::one_time_prekey::{OneTimePrekey, OneTimePrekeyBundle};
 use super::signed_prekey::{SignedPrekey, SignedPrekeyBundle};
-use crate::constants::{PREKEY_POOL_TARGET, PREKEY_ROTATION_THRESHOLD};
+use crate::constants::PREKEY_ROTATION_THRESHOLD;
 use crate::error::CryptoResult;
-use crate::identity::IdentityKeyPair;
 use std::collections::HashMap;
 
 /// Prekey store state
 pub struct PrekeyStore {
     /// Current signed prekey
     current_signed_prekey: Option<SignedPrekeyBundle>,
+    /// Previous signed prekey, kept after rotation so in-flight handshakes still complete
+    previous_signed_prekey: Option<SignedPrekeyBundle>,
     /// One-time prekeys: id -> bundle
     one_time_keys: HashMap<u32, OneTimePrekeyBundle>,
     /// Used OTPK IDs (for audit trail)
@@ -29,6 +30,7 @@ impl PrekeyStore {
     pub fn new() -> Self {
         PrekeyStore {
             current_signed_prekey: None,
+            previous_signed_prekey: None,
             one_time_keys: HashMap::new(),
             used_otpk_ids: Vec::new(),
             next_id: 1,
@@ -63,8 +65,17 @@ impl PrekeyStore {
         &mut self,
         new_prekey: SignedPrekeyBundle,
     ) -> CryptoResult<()> {
-        self.current_signed_prekey = Some(new_prekey);
+        self.previous_signed_prekey = self.current_signed_prekey.replace(new_prekey);
         Ok(())
+    }
+
+    /// Find a signed prekey (current or previous) by its ID
+    pub fn signed_prekey_by_id(&self, id: u32) -> CryptoResult<&SignedPrekeyBundle> {
+        [&self.current_signed_prekey, &self.previous_signed_prekey]
+            .into_iter()
+            .flatten()
+            .find(|b| b.metadata.id == id)
+            .ok_or(crate::error::CryptoError::SignedPrekeyNotFound)
     }
 
     /// Add a one-time prekey
@@ -147,6 +158,8 @@ impl Default for PrekeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constants::PREKEY_POOL_TARGET;
+    use crate::identity::IdentityKeyPair;
 
     #[test]
     fn test_signed_prekey_storage() {
@@ -208,5 +221,21 @@ mod tests {
             .expect("Generation failed");
 
         assert!(!store.needs_otpk_rotation());
+    }
+
+    #[test]
+    fn test_rotation_keeps_previous_signed_prekey() {
+        let identity = IdentityKeyPair::generate().unwrap();
+        let b1 = SignedPrekeyBundle::new(1, crate::pqc::kem_generate_keypair().unwrap(), &identity).unwrap();
+        let b2 = SignedPrekeyBundle::new(2, crate::pqc::kem_generate_keypair().unwrap(), &identity).unwrap();
+        let b3 = SignedPrekeyBundle::new(3, crate::pqc::kem_generate_keypair().unwrap(), &identity).unwrap();
+        let mut store = PrekeyStore::with_signed_prekey(b1);
+        store.rotate_signed_prekey(b2).unwrap();
+        assert_eq!(store.get_signed_prekey().unwrap().id, 2);
+        assert!(store.signed_prekey_by_id(1).is_ok());
+        assert!(store.signed_prekey_by_id(2).is_ok());
+        store.rotate_signed_prekey(b3).unwrap();
+        assert!(store.signed_prekey_by_id(1).is_err());
+        assert!(store.signed_prekey_by_id(2).is_ok());
     }
 }

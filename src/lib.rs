@@ -27,7 +27,10 @@ pub use error::{CryptoError, CryptoResult};
 // Cryptographic primitives
 pub use primitives::{
     aead::{decrypt, encrypt},
-    kdf::{derive_key_with_label, derive_three_keys, derive_two_keys, hmac_sha256, hkdf_sha256},
+    kdf::{
+        derive_key_with_label, derive_three_keys, derive_two_keys, hkdf_sha256, hmac_sha256,
+        hmac_sha256_verify,
+    },
     random::{fill_random, generate_random_bytes, random_key_32, random_nonce_12},
 };
 
@@ -39,17 +42,22 @@ pub use pqc::kem::{
 };
 pub use pqc::signature::{
     generate_keypair as pqc_generate_sig_keypair, PublicKey as SigPublicKey,
-    SecretKey as SigSecretKey, Signature, sign as pqc_sign, verify as pqc_verify,
+    SecretKey as SigSecretKey, Signature, sign as pqc_sign,
+    sign_with_context as pqc_sign_with_context, verify as pqc_verify,
+    verify_with_context as pqc_verify_with_context,
 };
 
 // Identity management
 pub use identity::{IdentityKey, IdentityKeyPair};
 
 // Prekeys
-pub use prekeys::{OneTimePrekey, SignedPrekey, PrekeyStore};
+pub use prekeys::{OneTimePrekey, OneTimePrekeyBundle, PrekeyStore, SignedPrekey, SignedPrekeyBundle};
 
 // Handshake
-pub use handshake::{HandshakeInit, HandshakePhase, HandshakeTranscript, PrekeyBundle, X3DH};
+pub use handshake::{
+    HandshakeInit, HandshakePhase, HandshakeResult, HandshakeRole, HandshakeTranscript,
+    PrekeyBundle, X3DH,
+};
 
 // Ratchet
 pub use ratchet::{ChainKey, MessageKey, Ratchet, RatchetState, RootKey};

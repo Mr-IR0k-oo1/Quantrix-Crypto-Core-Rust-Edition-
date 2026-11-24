@@ -43,20 +43,20 @@ pub enum CryptoError {
     // SIGNATURE OPERATIONS
     // ========================================================================
 
-    #[error("Dilithium keypair generation failed")]
-    DilithiumKeypairGenerationFailed,
+    #[error("ML-DSA keypair generation failed")]
+    SignatureKeypairGenerationFailed,
 
-    #[error("Dilithium signature operation failed: {0}")]
-    DilithiumSignatureFailed(String),
+    #[error("ML-DSA signature operation failed: {0}")]
+    SignatureFailed(String),
 
-    #[error("Dilithium signature verification failed")]
-    DilithiumSignatureVerificationFailed,
+    #[error("ML-DSA signature verification failed")]
+    SignatureVerificationFailed,
 
-    #[error("Invalid Dilithium public key")]
-    InvalidDilithiumPublicKey,
+    #[error("Invalid ML-DSA public key")]
+    InvalidSignaturePublicKey,
 
-    #[error("Invalid Dilithium secret key")]
-    InvalidDilithiumSecretKey,
+    #[error("Invalid ML-DSA secret key")]
+    InvalidSignatureSecretKey,
 
     #[error("Invalid signature format")]
     InvalidSignatureFormat,
@@ -307,19 +307,6 @@ pub enum CryptoError {
 
     #[error("State machine invariant violated")]
     InvariantViolation,
-
-    // ========================================================================
-    // FFI ERRORS
-    // ========================================================================
-
-    #[error("FFI call failed: {0}")]
-    FFICallFailed(String),
-
-    #[error("FFI pointer invalid")]
-    FFIPointerInvalid,
-
-    #[error("FFI conversion failed: {0}")]
-    FFIConversionFailed(String),
 }
 
 impl CryptoError {
@@ -329,7 +316,7 @@ impl CryptoError {
             self,
             CryptoError::ReplayAttack { .. }
                 | CryptoError::OutOfOrderMessage { .. }
-                | CryptoError::DilithiumSignatureVerificationFailed
+                | CryptoError::SignatureVerificationFailed
                 | CryptoError::HandshakeIdentityVerificationFailed
                 | CryptoError::IdentityVerificationFailed
                 | CryptoError::IdentityKeyMismatch
@@ -345,7 +332,6 @@ impl CryptoError {
             self,
             CryptoError::UnrecoverableFailure
                 | CryptoError::InvariantViolation
-                | CryptoError::FFIPointerInvalid
         )
     }
 
@@ -361,11 +347,11 @@ impl CryptoError {
             | CryptoError::InvalidKEMSecretKey(_)
             | CryptoError::InvalidKEMCiphertext(_) => "kem_error",
 
-            CryptoError::DilithiumKeypairGenerationFailed
-            | CryptoError::DilithiumSignatureFailed(_)
-            | CryptoError::DilithiumSignatureVerificationFailed
-            | CryptoError::InvalidDilithiumPublicKey
-            | CryptoError::InvalidDilithiumSecretKey
+            CryptoError::SignatureKeypairGenerationFailed
+            | CryptoError::SignatureFailed(_)
+            | CryptoError::SignatureVerificationFailed
+            | CryptoError::InvalidSignaturePublicKey
+            | CryptoError::InvalidSignatureSecretKey
             | CryptoError::InvalidSignatureFormat => "signature_error",
 
             CryptoError::AESEncryptionFailed(_)
@@ -444,10 +430,6 @@ impl CryptoError {
             CryptoError::InternalError(_)
             | CryptoError::UnrecoverableFailure
             | CryptoError::InvariantViolation => "internal_error",
-
-            CryptoError::FFICallFailed(_) | CryptoError::FFIPointerInvalid | CryptoError::FFIConversionFailed(_) => {
-                "ffi_error"
-            }
         }
     }
 }

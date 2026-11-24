@@ -8,83 +8,45 @@
 ///
 /// All KDF operations use explicit domain separation labels to prevent key reuse.
 
-use crate::constants::{HASH_SIZE, HMAC_SIZE};
-use crate::error::CryptoResult;
+use crate::constants::HASH_SIZE;
+use crate::error::{CryptoError, CryptoResult};
+use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// HKDF-SHA256 Extract-and-Expand operation.
+/// HKDF-SHA256 Extract-and-Expand (RFC 5869), backed by the RustCrypto `hkdf` crate.
 ///
-/// This is the standard HKDF function from RFC 5869. It performs:
-/// 1. Extract phase: PRK = HMAC-Hash(salt, IKM)
-/// 2. Expand phase: OKM = HKDF-Expand(PRK, info, L)
-///
-/// # Arguments
-///
-/// - `salt`: Optional salt material (used as-is, can be empty)
-/// - `ikm`: Input keying material (typically a shared secret)
-/// - `info`: Domain separation info/label (prevents key reuse)
-/// - `output_len`: Desired output length in bytes
-///
-/// # Returns
-///
-/// A vector of derived key material of length `output_len`.
+/// - `salt`: optional salt (`None` = HashLen zero bytes, per RFC 5869)
+/// - `ikm`: input keying material (typically a shared secret)
+/// - `info`: domain separation label
+/// - `output_len`: desired output length in bytes (max 255 * 32)
 ///
 /// # Errors
 ///
-/// Returns `CryptoError::KDFOutputTooLarge` if `output_len > 255 * 32` (RFC 5869 limit).
+/// Returns `CryptoError::KDFOutputTooLarge` if `output_len > 255 * 32`.
 pub fn hkdf_sha256(
     salt: Option<&[u8]>,
     ikm: &[u8],
     info: &[u8],
     output_len: usize,
 ) -> CryptoResult<Vec<u8>> {
-    // RFC 5869: L <= 255 * HashLen
     if output_len > 255 * HASH_SIZE {
-        return Err(crate::error::CryptoError::KDFOutputTooLarge);
+        return Err(CryptoError::KDFOutputTooLarge);
     }
-
-    // Extract phase
-    let prk = if let Some(salt) = salt {
-        hmac_sha256(salt, ikm)
-    } else {
-        // If salt not provided, use zeros
-        hmac_sha256(&vec![0u8; HASH_SIZE], ikm)
-    };
-
-    // Expand phase
-    hkdf_expand(&prk, info, output_len)
+    let hk = Hkdf::<Sha256>::new(salt, ikm);
+    let mut okm = vec![0u8; output_len];
+    hk.expand(info, &mut okm)
+        .map_err(|_| CryptoError::KDFOutputTooLarge)?;
+    Ok(okm)
 }
 
-/// HKDF-Expand phase (RFC 5869).
-///
-/// Takes a pseudorandom key (PRK) and expands it using HMAC to produce
-/// output keying material (OKM).
-fn hkdf_expand(prk: &[u8], info: &[u8], output_len: usize) -> CryptoResult<Vec<u8>> {
-    if output_len > 255 * HASH_SIZE {
-        return Err(crate::error::CryptoError::KDFOutputTooLarge);
-    }
-
-    let mut okm = Vec::with_capacity(output_len);
-    let mut t = Vec::new();
-    let mut counter: u8 = 1;
-
-    while okm.len() < output_len {
-        // T(N) = HMAC-Hash(PRK, T(N-1) | info | counter)
-        let mut msg = t.clone();
-        msg.extend_from_slice(info);
-        msg.push(counter);
-
-        let t_n = hmac_sha256(prk, &msg);
-        okm.extend_from_slice(&t_n);
-        t = t_n;
-        counter += 1;
-    }
-
-    okm.truncate(output_len);
-    Ok(okm)
+/// Constant-time HMAC-SHA256 tag verification.
+pub fn hmac_sha256_verify(key: &[u8], message: &[u8], tag: &[u8]) -> CryptoResult<()> {
+    let mut mac = HmacSha256::new_from_slice(key).map_err(|_| CryptoError::HMACOperationFailed)?;
+    mac.update(message);
+    mac.verify_slice(tag).map_err(|_| CryptoError::HMACOperationFailed)
 }
 
 /// HMAC-SHA256 operation.
@@ -162,23 +124,40 @@ mod tests {
     #[test]
     fn test_hmac_sha256() {
         // Test vector from RFC 4868
-        let key = b"";
-        let msg = b"";
-        let hmac = hmac_sha256(key, msg);
-        // HMAC("", "") = f9e6e6e6...
-        assert_eq!(hmac.len(), 32);
+        // RFC 4231 test case 2
+        let hmac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex::encode(hmac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
     }
 
     #[test]
     fn test_hkdf_sha256() {
         // Test vector from RFC 5869 (A.1)
         let salt = Some(hex::decode("000102030405060708090a0b0c").unwrap());
-        let ikm = hex::decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b").unwrap();
+        let ikm = hex::decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b").unwrap();
         let info = hex::decode("f0f1f2f3f4f5f6f7f8f9").unwrap();
-        let expected_prk = hex::decode("077709362c2e32df0ddc3f0dc47bba63390ee7e3").unwrap();
-
         let derived = hkdf_sha256(salt.as_deref(), &ikm, &info, 42).unwrap();
-        assert_eq!(derived.len(), 42);
+        assert_eq!(
+            hex::encode(derived),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+        );
+    }
+
+    #[test]
+    fn test_hkdf_output_limit() {
+        assert!(hkdf_sha256(None, b"ikm", b"info", 255 * 32 + 1).is_err());
+    }
+
+    #[test]
+    fn test_hmac_verify() {
+        let tag = hmac_sha256(b"key", b"msg");
+        hmac_sha256_verify(b"key", b"msg", &tag).unwrap();
+        let mut bad = tag.clone();
+        bad[0] ^= 1;
+        assert!(hmac_sha256_verify(b"key", b"msg", &bad).is_err());
+        assert!(hmac_sha256_verify(b"key", b"other", &tag).is_err());
     }
 
     #[test]

@@ -89,21 +89,21 @@ mod tests {
         assert_eq!(retrieved, vec![1, 2, 3]);
 
         // Test ratchet state storage
-        let state = RatchetState {
-            root_key: vec![0x42; 32],
-            our_public_key: vec![0x43; 1184],
-            their_public_key: None,
-            send_chain_key: Some(vec![0x44; 32]),
-            recv_chain_key: Some(vec![0x45; 32]),
-            generation: 1,
-            send_message_num: 0,
-            recv_message_num: 0,
-        };
+        let rk = crate::ratchet::RootKey::from_bytes(vec![0x42; 32]).unwrap();
+        let ck = crate::ratchet::ChainKey::from_bytes(vec![0x44; 32]).unwrap();
+        let mut ratchet = crate::ratchet::Ratchet::new_initiator(
+            rk,
+            ck,
+            crate::pqc::kem_generate_keypair().unwrap(),
+        );
+        ratchet.encrypt(b"x", b"ad").unwrap();
+        let state: &RatchetState = ratchet.state();
 
         store
-            .store_ratchet_state("session1", &state)
+            .store_ratchet_state("session1", state)
             .expect("Store failed");
         let retrieved_state = store.get_ratchet_state("session1").expect("Get failed");
-        assert_eq!(retrieved_state.generation, 1);
+        assert_eq!(retrieved_state.send_message_num(), 1);
+        assert!(store.get_ratchet_state("missing").is_err());
     }
 }

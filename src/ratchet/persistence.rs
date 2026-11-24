@@ -23,24 +23,31 @@ pub fn deserialize_ratchet_state(bytes: &[u8]) -> CryptoResult<RatchetState> {
 mod tests {
     use super::*;
 
+    use crate::ratchet::{ChainKey, Ratchet, RootKey};
+
     #[test]
-    fn test_ratchet_state_roundtrip() {
-        let state = RatchetState {
-            root_key: vec![0x42u8; 32],
-            our_public_key: vec![0x43u8; 100],
-            their_public_key: Some(vec![0x44u8; 100]),
-            send_chain_key: Some(vec![0x45u8; 32]),
-            recv_chain_key: Some(vec![0x46u8; 32]),
-            generation: 5,
-            send_message_num: 10,
-            recv_message_num: 8,
-        };
+    fn test_ratchet_state_roundtrip_keeps_working() {
+        let rk = RootKey::from_bytes(vec![0x42; 32]).unwrap();
+        let ck = ChainKey::from_bytes(vec![0x43; 32]).unwrap();
+        let (pk, sk) = crate::pqc::kem_generate_keypair().unwrap();
+        let mut alice = Ratchet::new_initiator(rk.clone(), ck.clone(), (pk.clone(), sk));
+        let bob = Ratchet::new_responder(rk, ck, pk);
 
-        let serialized = serialize_ratchet_state(&state).expect("Serialization failed");
-        let deserialized = deserialize_ratchet_state(&serialized).expect("Deserialization failed");
+        let (h1, c1) = alice.encrypt(b"one", b"ad").unwrap();
+        let (h2, c2) = alice.encrypt(b"two", b"ad").unwrap();
 
-        assert_eq!(state.root_key, deserialized.root_key);
-        assert_eq!(state.generation, deserialized.generation);
-        assert_eq!(state.send_message_num, deserialized.send_message_num);
+        let saved = serialize_ratchet_state(bob.state()).unwrap();
+        let mut restored = Ratchet::from_state(deserialize_ratchet_state(&saved).unwrap());
+        assert_eq!(restored.decrypt(&h2, &c2, b"ad").unwrap(), b"two");
+        assert_eq!(restored.state().skipped_keys_size(), 1);
+
+        let saved = serialize_ratchet_state(restored.state()).unwrap();
+        let mut restored = Ratchet::from_state(deserialize_ratchet_state(&saved).unwrap());
+        assert_eq!(restored.decrypt(&h1, &c1, b"ad").unwrap(), b"one");
+    }
+
+    #[test]
+    fn test_deserialize_garbage_fails() {
+        assert!(deserialize_ratchet_state(b"not json").is_err());
     }
 }

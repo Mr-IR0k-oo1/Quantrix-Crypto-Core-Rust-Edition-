@@ -1,237 +1,95 @@
-/// Integration tests for crypto-core
-///
-/// Tests the full protocol flow from handshake through encryption/decryption
+//! Integration tests for crypto-core: the full protocol flow through the public API.
+mod common;
 
+use common::responder;
 use crypto_core::*;
 
 #[test]
 fn test_full_protocol_flow() {
-    // Generate identity keys for Alice and Bob
-    let alice_identity = IdentityKeyPair::generate()
-        .expect("Alice identity generation failed");
-    let bob_identity = IdentityKeyPair::generate()
-        .expect("Bob identity generation failed");
+    // Bob publishes a prekey bundle (identity + signed prekey + one-time prekey).
+    let alice_identity = IdentityKeyPair::generate().expect("Alice identity generation failed");
+    let mut bob = responder(true);
 
-    // Bob publishes prekey bundle
-    let (bob_spk_pk, bob_spk_sk) = pqc_generate_kem_keypair()
-        .expect("Bob SPK generation failed");
-    let bob_signed_prekey = SignedPrekey::new(
-        1,
-        &(bob_spk_pk.clone(), bob_spk_sk),
-        &bob_identity,
-    ).expect("Bob signed prekey creation failed");
+    // Alice verifies the bundle and starts a session.
+    let (handshake_init, alice_hs) =
+        X3DH::initiate(&alice_identity, &bob.bundle).expect("Handshake initiation failed");
+    let mut alice = Session::from_handshake(alice_hs, SessionLimits::default());
+    let first = alice.encrypt(b"Hello from Alice!").expect("Encryption failed");
 
-    // Alice initiates handshake
-    let prekey_bundle = PrekeyBundle {
-        identity_key: bob_identity.public_key().to_bytes(),
-        signed_prekey: bob_signed_prekey.public_key.clone(),
-        signed_prekey_signature: bob_signed_prekey.identity_signature.clone(),
-        one_time_prekey: None,
-    };
+    // Bob receives the handshake and first message (e.g. in one envelope).
+    let bob_hs = X3DH::accept(&handshake_init, &bob.identity, &mut bob.store)
+        .expect("Handshake acceptance failed");
+    let mut bob_session = Session::from_handshake(bob_hs, SessionLimits::default());
+    assert_eq!(bob_session.peer_identity(), &alice_identity.identity_key());
+    assert_eq!(bob_session.decrypt(&first).unwrap(), b"Hello from Alice!");
 
-    let (handshake_init, shared_secret) = X3DH::initiate(&prekey_bundle)
-        .expect("Handshake initiation failed");
-
-    assert!(!handshake_init.dh1_ciphertext.is_empty());
-    assert_eq!(shared_secret.len(), 32);
-
-    // Initialize session with shared secret
-    let ratchet_state = RatchetState {
-        root_key: shared_secret.clone(),
-        our_public_key: handshake_init.ephemeral_public_key.clone(),
-        their_public_key: Some(bob_identity.public_key().to_bytes()),
-        send_chain_key: Some(
-            primitives::kdf::derive_key_with_label(&shared_secret, b"SEND_CHAIN")
-                .expect("Chain key derivation failed")
-        ),
-        recv_chain_key: None,
-        generation: 0,
-        send_message_num: 0,
-        recv_message_num: 0,
-    };
-
-    let mut alice_session = Session::with_defaults(ratchet_state);
-
-    // Alice sends a message
-    let plaintext = b"Hello from Alice!";
-    let encrypted = alice_session.encrypt(plaintext)
-        .expect("Encryption failed");
-
-    assert!(!encrypted.ciphertext.is_empty());
-    assert_eq!(encrypted.generation, 0);
-    assert_eq!(encrypted.message_number, 0);
-
-    // Bob would decrypt using his session (in this test, we just verify structure)
-    assert_eq!(encrypted.nonce.len(), 12);
+    // And replies.
+    let reply = bob_session.encrypt(b"Hello from Bob!").unwrap();
+    assert_eq!(alice.decrypt(&reply).unwrap(), b"Hello from Bob!");
 }
 
 #[test]
-fn test_forward_secrecy() {
-    // Create a session
-    let shared_secret = vec![0x42u8; 32];
-    let chain_key = primitives::kdf::derive_key_with_label(&shared_secret, b"CHAIN")
-        .expect("Chain key derivation failed");
-
-    let ratchet_state = RatchetState {
-        root_key: shared_secret,
-        our_public_key: vec![0x43u8; 1184],
-        their_public_key: None,
-        send_chain_key: Some(chain_key),
-        recv_chain_key: None,
-        generation: 0,
-        send_message_num: 0,
-        recv_message_num: 0,
-    };
-
-    let mut session = Session::with_defaults(ratchet_state);
-
-    // Encrypt two messages
-    let msg1 = b"First message";
-    let msg2 = b"Second message";
-
-    let enc1 = session.encrypt(msg1).expect("Encryption 1 failed");
-    let enc2 = session.encrypt(msg2).expect("Encryption 2 failed");
-
-    // Ciphertexts should be different (different keys)
+fn test_forward_secrecy_distinct_ciphertexts() {
+    let (_, _, mut alice, _bob) = common::established();
+    let enc1 = alice.encrypt(b"Same message").unwrap();
+    let enc2 = alice.encrypt(b"Same message").unwrap();
     assert_ne!(enc1.ciphertext, enc2.ciphertext);
-
-    // Even if we modify enc1's ciphertext, the key is different for msg2
-    assert_ne!(enc1.nonce, enc2.nonce);
+    assert_ne!(enc1.header.message_number, enc2.header.message_number);
 }
 
 #[test]
 fn test_replay_detection() {
-    let shared_secret = vec![0x42u8; 32];
-    let chain_key = primitives::kdf::derive_key_with_label(&shared_secret, b"CHAIN")
-        .expect("Chain key derivation failed");
-
-    let ratchet_state = RatchetState {
-        root_key: shared_secret,
-        our_public_key: vec![0x43u8; 1184],
-        their_public_key: None,
-        send_chain_key: Some(chain_key.clone()),
-        recv_chain_key: Some(chain_key),
-        generation: 0,
-        send_message_num: 0,
-        recv_message_num: 0,
-    };
-
-    let mut session = Session::with_defaults(ratchet_state);
-
-    // Encrypt and decrypt a message
-    let plaintext = b"Test message";
-    let encrypted = session.encrypt(plaintext).expect("Encryption failed");
-
-    // Try to decrypt twice (replay)
-    let decrypted1 = session.decrypt(&encrypted).expect("First decryption failed");
-    assert_eq!(plaintext, &decrypted1[..]);
-
-    // Second decryption should fail (replay)
-    let result = session.decrypt(&encrypted);
-    assert!(result.is_err());
+    let (_, _, mut alice, mut bob) = common::established();
+    let encrypted = alice.encrypt(b"Test message").unwrap();
+    assert_eq!(bob.decrypt(&encrypted).unwrap(), b"Test message");
+    assert!(bob.decrypt(&encrypted).is_err());
 }
 
 #[test]
 fn test_out_of_order_messages() {
-    let shared_secret = vec![0x42u8; 32];
-    let chain_key = primitives::kdf::derive_key_with_label(&shared_secret, b"CHAIN")
-        .expect("Chain key derivation failed");
-
-    let ratchet_state = RatchetState {
-        root_key: shared_secret,
-        our_public_key: vec![0x43u8; 1184],
-        their_public_key: None,
-        send_chain_key: Some(chain_key.clone()),
-        recv_chain_key: Some(chain_key),
-        generation: 0,
-        send_message_num: 0,
-        recv_message_num: 0,
-    };
-
-    let mut sender = Session::with_defaults(ratchet_state.clone());
-    let mut receiver = Session::with_defaults(ratchet_state);
-
-    // Send 3 messages
-    let msg1 = b"First";
-    let msg2 = b"Second";
-    let msg3 = b"Third";
-
-    let enc1 = sender.encrypt(msg1).expect("Encryption 1 failed");
-    let enc2 = sender.encrypt(msg2).expect("Encryption 2 failed");
-    let enc3 = sender.encrypt(msg3).expect("Encryption 3 failed");
-
-    // Receive out of order: 3, 1, 2
-    let dec3 = receiver.decrypt(&enc3).expect("Decryption 3 failed");
-    assert_eq!(msg3, &dec3[..]);
-
-    let dec1 = receiver.decrypt(&enc1).expect("Decryption 1 failed");
-    assert_eq!(msg1, &dec1[..]);
-
-    let dec2 = receiver.decrypt(&enc2).expect("Decryption 2 failed");
-    assert_eq!(msg2, &dec2[..]);
+    let (_, _, mut alice, mut bob) = common::established();
+    let enc1 = alice.encrypt(b"First").unwrap();
+    let enc2 = alice.encrypt(b"Second").unwrap();
+    let enc3 = alice.encrypt(b"Third").unwrap();
+    assert_eq!(bob.decrypt(&enc3).unwrap(), b"Third");
+    assert_eq!(bob.decrypt(&enc1).unwrap(), b"First");
+    assert_eq!(bob.decrypt(&enc2).unwrap(), b"Second");
 }
 
 #[test]
 fn test_prekey_management() {
     let mut store = PrekeyStore::new();
-
-    // Generate OTPKs
-    let otpks = store.generate_one_time_keys(10)
-        .expect("OTPK generation failed");
-
+    let otpks = store.generate_one_time_keys(10).expect("OTPK generation failed");
     assert_eq!(otpks.len(), 10);
     assert_eq!(store.one_time_keys_available(), 10);
 
-    // Use an OTPK
-    store.mark_one_time_key_used(otpks[0].id)
-        .expect("Mark used failed");
-
+    store.mark_one_time_key_used(otpks[0].id).expect("Mark used failed");
     assert_eq!(store.one_time_keys_available(), 9);
-
-    // Check rotation threshold
-    let needs_rotation = store.needs_otpk_rotation();
-    assert!(needs_rotation); // Only 9 left
+    assert!(store.mark_one_time_key_used(otpks[0].id).is_err());
+    assert!(store.needs_otpk_rotation());
 }
 
 #[test]
 fn test_session_limits() {
     let limits = SessionLimits::default();
-
-    // Valid message
     assert!(limits.validate_message_size(100));
-
-    // Zero-size message
     assert!(!limits.validate_message_size(0));
-
-    // Too large
     assert!(!limits.validate_message_size(limits.max_message_size + 1));
 }
 
 #[test]
 fn test_identity_key_operations() {
-    let keypair = IdentityKeyPair::generate()
-        .expect("Keypair generation failed");
-
-    let message = b"Important document";
-    let signature = keypair.sign(message)
-        .expect("Signing failed");
-
-    let identity = IdentityKey::from_bytes(keypair.export_public_key())
-        .expect("Identity creation failed");
-
-    // Verify signature
-    identity.verify(message, &signature)
-        .expect("Verification failed");
-
-    // Verify fails on wrong message
-    let wrong_message = b"Different document";
-    assert!(identity.verify(wrong_message, &signature).is_err());
+    let keypair = IdentityKeyPair::generate().expect("Keypair generation failed");
+    let signature = keypair.sign(b"Important document").expect("Signing failed");
+    let identity = IdentityKey::from_bytes(keypair.export_public_key()).unwrap();
+    identity.verify(b"Important document", &signature).unwrap();
+    assert!(identity.verify(b"Different document", &signature).is_err());
 }
 
 #[test]
 fn test_protocol_message_serialization() {
     let msg = ProtocolMessage {
-        version: 0x00010000,
+        version: version(),
         message_type: 0,
         generation: 5,
         message_number: 42,
@@ -240,48 +98,39 @@ fn test_protocol_message_serialization() {
         ciphertext: vec![0xBB; 100],
         nonce: vec![0xCC; 12],
     };
-
-    let serialized = msg.serialize()
-        .expect("Serialization failed");
-
-    let deserialized = ProtocolMessage::deserialize(&serialized)
-        .expect("Deserialization failed");
-
+    let deserialized = ProtocolMessage::deserialize(&msg.serialize().unwrap()).unwrap();
     assert_eq!(msg.generation, deserialized.generation);
     assert_eq!(msg.message_number, deserialized.message_number);
+    assert!(is_compatible(deserialized.version));
+}
+
+#[test]
+fn test_encrypted_message_wire_roundtrip() {
+    let (_, _, mut alice, mut bob) = common::established();
+    let wire = alice.encrypt(b"over the wire").unwrap().to_bytes().unwrap();
+    let msg = EncryptedMessage::from_bytes(&wire).unwrap();
+    assert_eq!(bob.decrypt(&msg).unwrap(), b"over the wire");
 }
 
 #[test]
 fn test_storage_operations() {
     let mut store = MemoryKeyStore::new();
+    store.store_secret("test_key", vec![0x42; 32]).expect("Store failed");
+    assert_eq!(store.get_secret("test_key").unwrap(), vec![0x42; 32]);
+    assert!(store.contains("test_key"));
+    store.delete_secret("test_key").unwrap();
+    assert!(!store.contains("test_key"));
 
-    // Store and retrieve secret
-    let secret = vec![0x42; 32];
-    store.store_secret("test_key", secret.clone())
-        .expect("Store failed");
+    let (_, _, alice, _bob) = common::established();
+    store.store_ratchet_state("alice", alice.ratchet_state()).unwrap();
+    assert!(store.get_ratchet_state("alice").is_ok());
+    store.clear().unwrap();
+    assert!(store.get_ratchet_state("alice").is_err());
+}
 
-    let retrieved = store.get_secret("test_key")
-        .expect("Get failed");
-
-    assert_eq!(secret, retrieved);
-
-    // Store and retrieve ratchet state
-    let ratchet_state = RatchetState {
-        root_key: vec![0x42; 32],
-        our_public_key: vec![0x43; 1184],
-        their_public_key: None,
-        send_chain_key: Some(vec![0x44; 32]),
-        recv_chain_key: Some(vec![0x45; 32]),
-        generation: 5,
-        send_message_num: 10,
-        recv_message_num: 8,
-    };
-
-    store.store_ratchet_state("session1", &ratchet_state)
-        .expect("Store ratchet failed");
-
-    let retrieved_state = store.get_ratchet_state("session1")
-        .expect("Get ratchet failed");
-
-    assert_eq!(ratchet_state.generation, retrieved_state.generation);
+#[test]
+fn test_encoding_helpers() {
+    let data = b"Hello, World!";
+    assert_eq!(base64_decode(&base64_encode(data).unwrap()).unwrap(), data);
+    assert_eq!(hex_decode(&hex_encode(data)).unwrap(), data);
 }

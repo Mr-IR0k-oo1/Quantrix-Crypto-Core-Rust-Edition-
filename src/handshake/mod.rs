@@ -7,4 +7,4 @@ pub mod handshake_state;
 pub mod pqc_x3dh;
 
 pub use handshake_state::{HandshakePhase, HandshakeTranscript};
-pub use pqc_x3dh::{HandshakeInit, PrekeyBundle, X3DH};
+pub use pqc_x3dh::{HandshakeInit, HandshakeResult, HandshakeRole, PrekeyBundle, X3DH};

@@ -1,10 +1,8 @@
-/// Handshake state machine and transcript handling.
+/// Handshake state and transcript hashing.
 ///
-/// Tracks the state of a handshake for validation and provides
-/// transcript hashing for signing/verification.
-
-use crate::error::CryptoResult;
-use crate::primitives::kdf::hmac_sha256;
+/// The transcript is a SHA-256 hash over every value both parties agree on
+/// during the handshake. Fields are length-prefixed, so different field
+/// sequences can never produce the same input to the hash.
 use sha2::{Digest, Sha256};
 
 /// Handshake state
@@ -19,21 +17,37 @@ pub enum HandshakePhase {
 }
 
 /// Handshake transcript for binding parties to the handshake
+#[derive(Clone)]
 pub struct HandshakeTranscript {
-    hash: sha2::Sha256,
+    hash: Sha256,
 }
 
 impl HandshakeTranscript {
     /// Create a new transcript
     pub fn new() -> Self {
-        HandshakeTranscript {
-            hash: Sha256::new(),
-        }
+        HandshakeTranscript { hash: Sha256::new() }
     }
 
-    /// Update transcript with data
+    /// Append raw bytes (prefer [`Self::append_field`] for structured data)
     pub fn update(&mut self, data: &[u8]) {
         self.hash.update(data);
+    }
+
+    /// Append one length-prefixed field
+    pub fn append_field(&mut self, data: &[u8]) {
+        self.hash.update((data.len() as u64).to_be_bytes());
+        self.hash.update(data);
+    }
+
+    /// Append an optional field (distinguishes "absent" from "empty")
+    pub fn append_optional(&mut self, data: Option<&[u8]>) {
+        match data {
+            Some(d) => {
+                self.hash.update([1u8]);
+                self.append_field(d);
+            }
+            None => self.hash.update([0u8]),
+        }
     }
 
     /// Get final transcript hash
@@ -41,7 +55,7 @@ impl HandshakeTranscript {
         self.hash.finalize().to_vec()
     }
 
-    /// Clone and get current hash (non-final)
+    /// Current hash without consuming the transcript
     pub fn get_hash(&self) -> Vec<u8> {
         self.hash.clone().finalize().to_vec()
     }
@@ -53,27 +67,6 @@ impl Default for HandshakeTranscript {
     }
 }
 
-/// Validation of handshake consistency
-pub fn verify_handshake_consistency(
-    my_identity: &[u8],
-    their_identity: &[u8],
-    handshake_hash: &[u8],
-) -> CryptoResult<()> {
-    // In a full implementation, this would check:
-    // - Message ordering
-    // - Identity consistency
-    // - Signature validity
-    // - No replay of handshake messages
-
-    if my_identity.is_empty() || their_identity.is_empty() || handshake_hash.is_empty() {
-        return Err(crate::error::CryptoError::HandshakeVerificationFailed(
-            "Invalid handshake data".to_string(),
-        ));
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,17 +74,12 @@ mod tests {
     #[test]
     fn test_handshake_transcript() {
         let mut transcript = HandshakeTranscript::new();
-
         transcript.update(b"init message");
         let hash1 = transcript.get_hash();
-
         transcript.update(b"more data");
         let hash2 = transcript.get_hash();
-
-        // Hashes should be different
         assert_ne!(hash1, hash2);
 
-        // Final hash should be deterministic
         let final_hash = transcript.finalize();
         let mut transcript2 = HandshakeTranscript::new();
         transcript2.update(b"init message");
@@ -100,18 +88,22 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_handshake_consistency() {
-        let result = verify_handshake_consistency(
-            b"alice_identity",
-            b"bob_identity",
-            b"handshake_hash",
-        );
-        assert!(result.is_ok());
+    fn test_fields_are_unambiguous() {
+        let mut a = HandshakeTranscript::new();
+        a.append_field(b"ab");
+        a.append_field(b"c");
+        let mut b = HandshakeTranscript::new();
+        b.append_field(b"a");
+        b.append_field(b"bc");
+        assert_ne!(a.finalize(), b.finalize());
     }
 
     #[test]
-    fn test_verify_handshake_consistency_empty_inputs() {
-        let result = verify_handshake_consistency(b"", b"identity", b"hash");
-        assert!(result.is_err());
+    fn test_optional_absent_differs_from_empty() {
+        let mut a = HandshakeTranscript::new();
+        a.append_optional(None);
+        let mut b = HandshakeTranscript::new();
+        b.append_optional(Some(b""));
+        assert_ne!(a.finalize(), b.finalize());
     }
 }

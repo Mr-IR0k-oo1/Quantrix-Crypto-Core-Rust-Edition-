@@ -1,7 +1,7 @@
 
 # Quantrix Crypto Core (Rust Edition) 🛡️
 
-[![Rust](https://img.shields.io/badge/rust-1.75%2B-blue.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.87%2B-blue.svg)](https://www.rust-lang.org/)
 [![Performance](https://img.shields.io/badge/performance-extreme-orange.svg)](https://github.com/quantrix/crypto-core)
 [![Security](https://img.shields.io/badge/security-post--quantum-green.svg)](https://github.com/quantrix/crypto-core)
 [![Status](https://img.shields.io/badge/status-active--development-yellow.svg)](https://github.com/quantrix/crypto-core)
@@ -15,16 +15,19 @@
 
 The transition from Python to Rust was driven by the computational demands of **Post-Quantum Cryptography (PQC)** and the need for absolute memory safety in high-stakes environments.
 
-### 📊 Performance Comparison: Rust vs. Python
+### 📊 Measured Performance
 
-| Feature                | Python Implementation      | Rust (Core Edition)        | Improvement              |
-| :--------------------- | :------------------------- | :------------------------- | :----------------------- |
-| **PQC Key Generation** | ~12.5ms                    | **0.15ms**                 | ~80x Faster              |
-| **KEM Encapsulation**  | ~18.2ms                    | **0.22ms**                 | ~85x Faster              |
-| **Message Processing** | High Overhead (GIL)        | **Zero-Cost Abstractions** | >100x Throughput         |
-| **Memory Management**  | Garbage Collected          | **RAII & Zeroization**     | Deterministic & Secure   |
-| **Type Safety**        | Dynamic / Hinted           | **Strict Static Typing**   | Zero Runtime Type Errors |
-| **Binary Size**        | Large (Interpreter + Libs) | **Small Static Binary**    | Minimal Footprint        |
+Criterion results (`cargo bench`, release build, one Windows x86-64 laptop — numbers vary by machine):
+
+| Operation                                   | Time     |
+| :------------------------------------------ | :------- |
+| ML-KEM-768 key generation                   | ~82 µs   |
+| ML-KEM-768 encapsulation / decapsulation    | ~87 µs / ~200 µs |
+| ML-DSA-65 sign / verify (64-byte message)   | ~1.1 ms / ~1.0 ms |
+| Handshake: initiate / accept                | ~4.5 ms / ~0.96 ms |
+| Encrypt one 256-byte message (same chain)   | ~3.7 µs  |
+| Full round trip incl. KEM ratchet step      | ~0.83 ms |
+| AES-256-GCM, 16 KiB                         | ~900 MiB/s |
 
 ---
 
@@ -36,7 +39,7 @@ Equipped with NIST-finalized algorithms to withstand the threat of future quantu
 
 - **ML-KEM-768 (Kyber)**: High-speed key encapsulation.
 - **ML-DSA-65 (Dilithium)**: Robust digital signatures.
-- **liboqs Integration**: Built on top of the industry-standard Open Quantum Safe library.
+- **Pure Rust**: RustCrypto [`ml-kem`](https://crates.io/crates/ml-kem) (FIPS 203) and [`ml-dsa`](https://crates.io/crates/ml-dsa) (FIPS 204) — no C toolchain, no FFI.
 
 ### 🔄 Double Ratchet Protocol
 
@@ -44,7 +47,9 @@ Full implementation of the Double Ratchet protocol for E2EE:
 
 - **Forward Secrecy**: Compromising one key doesn't expose past messages.
 - **Post-Compromise Security**: The system automatically heals and generates new keys after a compromise.
-- **Advanced X3DH**: Extended Triple Diffie-Hellman adapted for Post-Quantum KEMs.
+- **PQ X3DH handshake**: asynchronous session setup from a signed prekey bundle. The initiator encapsulates to the responder's signed prekey, identity KEM key and (optional) one-time prekey, signs the transcript with ML-DSA, and adds a key-confirmation tag.
+- **Atomic decryption**: a message changes session state only after its AEAD tag verifies, so forged or replayed packets can never desynchronize a session.
+- **Authenticated headers**: every header field is bound into the AES-GCM associated data.
 
 ### 🔒 Symmetric Excellence
 
@@ -85,40 +90,57 @@ Add this to your `Cargo.toml`:
 crypto-core = { git = "https://github.com/quantrix/crypto-core" }
 ```
 
-### Quick Start: Post-Quantum Handshake
+### Quick Start: Encrypted Session
 
 ```rust
-use crypto_core::{pqc_generate_kem_keypair, pqc_kem_encapsulate, pqc_kem_decapsulate};
+use crypto_core::*;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Generate PQ-KEM Keypair
-    let (public_key, secret_key) = pqc_generate_kem_keypair()?;
+fn main() -> Result<(), CryptoError> {
+    // Bob: identity, signed prekey, one-time prekeys -> publish a bundle.
+    let bob = IdentityKeyPair::generate()?;
+    let spk = SignedPrekeyBundle::new(1, pqc_generate_kem_keypair()?, &bob)?;
+    let mut bob_prekeys = PrekeyStore::with_signed_prekey(spk);
+    let otpks = bob_prekeys.generate_one_time_keys(10)?;
+    let bundle = PrekeyBundle::new(&bob, bob_prekeys.get_signed_prekey()?, Some(&otpks[0]))?;
 
-    // 2. Encapsulate (Sender)
-    let (ciphertext, shared_secret_sender) = pqc_kem_encapsulate(&public_key)?;
+    // Alice: verify the bundle, start a session, send the handshake + first message.
+    let alice = IdentityKeyPair::generate()?;
+    let (init, alice_hs) = X3DH::initiate(&alice, &bundle)?;
+    let mut alice_session = Session::from_handshake(alice_hs, SessionLimits::default());
+    let msg = alice_session.encrypt(b"hello Bob")?;
 
-    // 3. Decapsulate (Receiver)
-    let shared_secret_receiver = pqc_kem_decapsulate(&secret_key, &ciphertext)?;
+    // Bob: authenticate the handshake, open the session, decrypt.
+    let bob_hs = X3DH::accept(&init, &bob, &mut bob_prekeys)?;
+    let mut bob_session = Session::from_handshake(bob_hs, SessionLimits::default());
+    assert_eq!(bob_session.peer_identity(), &alice.identity_key());
+    assert_eq!(bob_session.decrypt(&msg)?, b"hello Bob");
 
-    assert_eq!(shared_secret_sender.as_bytes(), shared_secret_receiver.as_bytes());
+    // Replies trigger a fresh ML-KEM ratchet step automatically.
+    let reply = bob_session.encrypt(b"hi Alice")?;
+    assert_eq!(alice_session.decrypt(&reply)?, b"hi Alice");
     Ok(())
 }
 ```
 
-## 🧪 Benchmarking
+Compare `IdentityKey::fingerprint()` out of band (or pin it on first use): the handshake proves *which* identity you are talking to, not that it is the person you expect.
 
-This crate includes a comprehensive suite of benchmarks using `criterion`.
+### Known limitations
+
+- Not audited. The upstream `ml-kem` / `ml-dsa` crates are not independently audited either.
+- The initiator signs the handshake transcript, so handshakes are not deniable.
+- A handshake without a one-time prekey can be replayed to the responder (creating a duplicate session the attacker cannot read) — publish one-time prekeys.
+- `ProtocolMessage` is a legacy envelope type; use `EncryptedMessage` for session traffic.
+
+## 🧪 Testing & Benchmarking
 
 ```bash
-cargo bench
+cargo test --release   # unit + integration tests
+cargo bench            # criterion: kem_bench, aead_bench, ratchet_bench
 ```
 
-Testing coverage includes:
+Integration test suites: `handshake_tests`, `ratchet_tests`, `replay_tests`, `compromise_tests` (forward secrecy / post-compromise security), `pqc_vectors` (RFC 5869, RFC 4231 and AES-GCM known-answer vectors; ML-KEM/ML-DSA size and determinism checks).
 
-- **Kyber/Dilithium vectors**
-- **Double Ratchet state transitions**
-- **Memory zeroization verification**
-- **Replay attack prevention**
+> **Windows:** the default `x86_64-pc-windows-msvc` toolchain needs the Visual Studio C++ Build Tools (`link.exe`). Without them, use the GNU toolchain: `rustup default stable-x86_64-pc-windows-gnu`.
 
 ## 📜 License
 

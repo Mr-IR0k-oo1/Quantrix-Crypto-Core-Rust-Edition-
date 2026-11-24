@@ -5,7 +5,6 @@
 
 use crate::error::CryptoResult;
 use crate::ratchet::RatchetState;
-use std::collections::HashMap;
 
 /// Abstract storage interface for keys and state
 pub trait KeyStore: Send + Sync {

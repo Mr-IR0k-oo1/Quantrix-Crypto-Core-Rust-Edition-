@@ -36,13 +36,10 @@ impl SignedPrekey {
         identity: &IdentityKeyPair,
     ) -> CryptoResult<Self> {
         let public_key_bytes = kem_keypair.0.to_bytes();
-        
-        let mut prekey_msg = Vec::new();
-        prekey_msg.extend_from_slice(b"PREKEY_BINDING");
-        prekey_msg.extend_from_slice(&id.to_le_bytes());
-        prekey_msg.extend_from_slice(&public_key_bytes);
-
-        let identity_signature = identity.sign(&prekey_msg)?.to_bytes();
+        let prekey_msg = crate::identity::prekey_binding_message(id, &public_key_bytes);
+        let identity_signature = identity
+            .sign_with_label(crate::constants::LABEL_PREKEY_BINDING, &prekey_msg)?
+            .to_bytes();
 
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -55,6 +52,13 @@ impl SignedPrekey {
             identity_signature,
             timestamp,
         })
+    }
+
+    /// Verify this prekey's signature against the owner's identity key
+    pub fn verify(&self, identity: &crate::identity::IdentityKey) -> CryptoResult<()> {
+        let sig = Signature::from_bytes(self.identity_signature.clone())
+            .map_err(|_| crate::error::CryptoError::PrekeySignatureVerificationFailed)?;
+        crate::identity::verify_prekey_binding(identity, self.id, &self.public_key, &sig)
     }
 
     /// Check if this prekey is expired
@@ -127,13 +131,15 @@ mod tests {
     fn test_prekey_expiration() {
         let identity = IdentityKeyPair::generate().expect("Identity generation failed");
         let kem_keypair = crate::pqc::kem_generate_keypair().expect("KEM generation failed");
-        let prekey = SignedPrekey::new(1, &kem_keypair, &identity).expect("Prekey creation failed");
+        let mut prekey = SignedPrekey::new(1, &kem_keypair, &identity).expect("Prekey creation failed");
 
         // Fresh prekey should not be expired
         assert!(!prekey.is_expired(60));
 
-        // With 0-second max age, it's expired
-        assert!(prekey.is_expired(0));
+        // A prekey created 10 seconds ago is older than a 5-second max age
+        prekey.timestamp -= 10;
+        assert!(prekey.is_expired(5));
+        assert!(prekey.age_secs() >= 10);
     }
 
     #[test]
@@ -145,5 +151,19 @@ mod tests {
 
         assert_eq!(bundle.metadata().id, 1);
         assert!(!bundle.secret_key().as_bytes().is_empty());
+    }
+
+    #[test]
+    fn test_signed_prekey_verifies_against_owner_only() {
+        let identity = IdentityKeyPair::generate().unwrap();
+        let other = IdentityKeyPair::generate().unwrap();
+        let kem_keypair = crate::pqc::kem_generate_keypair().unwrap();
+        let prekey = SignedPrekey::new(7, &kem_keypair, &identity).unwrap();
+        prekey.verify(&identity.identity_key()).unwrap();
+        assert!(prekey.verify(&other.identity_key()).is_err());
+
+        let mut forged = prekey.clone();
+        forged.id = 8;
+        assert!(forged.verify(&identity.identity_key()).is_err());
     }
 }

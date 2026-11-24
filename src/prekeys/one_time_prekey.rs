@@ -8,7 +8,6 @@
 ///
 /// When a client runs low on OTPKs, they generate and upload more.
 
-use crate::error::CryptoResult;
 use crate::pqc::kem::{PublicKey as KemPublicKey, SecretKey as KemSecretKey};
 use serde::{Deserialize, Serialize};
 

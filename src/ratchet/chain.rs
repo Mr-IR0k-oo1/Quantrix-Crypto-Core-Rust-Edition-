@@ -9,8 +9,19 @@
 use crate::constants::{CHAIN_KEY_SIZE, MESSAGE_KEY_SIZE};
 use crate::error::CryptoResult;
 use crate::primitives::kdf::hmac_sha256;
-use crate::utils::Zeroize;
 use zeroize::Zeroizing;
+
+impl std::fmt::Debug for ChainKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChainKey(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for MessageKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MessageKey(<redacted>)")
+    }
+}
 
 /// Chain key for iterative key derivation
 #[derive(Clone)]

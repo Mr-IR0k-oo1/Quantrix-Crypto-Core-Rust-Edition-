@@ -1,16 +1,18 @@
-/// Post-Quantum Cryptography operations.
+/// Post-Quantum Cryptography operations (pure Rust, no FFI).
 ///
-/// This module provides the cryptographic primitives for quantum-resistant operations:
-/// - ML-KEM-768 for key encapsulation (KEM ratchet)
-/// - Dilithium-3 for digital signatures (identity and prekey verification)
+/// - ML-KEM-768 (FIPS 203) for key encapsulation (handshake and KEM ratchet)
+/// - ML-DSA-65 (FIPS 204) for digital signatures (identity, prekeys, transcripts)
 
 pub mod kem;
-pub mod oqs_bindings;
 pub mod signature;
 
-pub use kem::{generate_keypair as kem_generate_keypair, Ciphertext, PublicKey as KemPublicKey,
-    SecretKey as KemSecretKey, SharedSecret, encapsulate as kem_encapsulate,
-    decapsulate as kem_decapsulate};
+pub use kem::{
+    decapsulate as kem_decapsulate, encapsulate as kem_encapsulate,
+    generate_keypair as kem_generate_keypair, Ciphertext, PublicKey as KemPublicKey,
+    SecretKey as KemSecretKey, SharedSecret,
+};
 
-pub use signature::{generate_keypair as sig_generate_keypair, PublicKey as SigPublicKey,
-    SecretKey as SigSecretKey, Signature, sign, verify};
+pub use signature::{
+    generate_keypair as sig_generate_keypair, sign, sign_with_context, verify,
+    verify_with_context, PublicKey as SigPublicKey, SecretKey as SigSecretKey, Signature,
+};
